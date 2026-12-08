@@ -164,31 +164,6 @@ async function reloadHandler(restart) {
   conn.ev.on('messages.upsert', conn.handler)
   conn.ev.on('connection.update', conn.connectionUpdate)
   conn.ev.on('creds.update', conn.credsUpdate)
-  conn.ev.on('group-participants.update', async (update) => {
-  console.log('[WELCOME] evento:', update.action, update.id, update.participants)
-  try {
-    const chatId = update.id
-    const action = update.action
-    if (action !== 'add' && action !== 'remove' && action !== 'leave') return
-    let meta = await conn.groupMetadata(chatId).catch(() => null)
-    let groupName = meta?.subject || "Grupo"
-    for (let jid of update.participants) {
-      let user = `@${jid.split('@')[0]}`
-      let text = action === 'add'
-        ? `» POR FIN LLEGAS\n» ${groupName}\n» ${user}\n» lee la descripcion\n\n» Siéntete como en tu casa`
-        : `*——————————————*\n*${user}*\n*TU AUSENCIA FUE COMO UN QLO*\n*CON OLOR A MRD* 😈\n*——————————————*`
-      try {
-        let res = await fetch("https://files.catbox.moe/7t40rg.jpg")
-        let buf = Buffer.from(await res.arrayBuffer())
-        await conn.sendMessage(chatId, { image: buf, caption: text, mentions: [jid] })
-      } catch {
-        await conn.sendMessage(chatId, { text, mentions: [jid] })
-      }
-    }
-  } catch (e) {
-    console.log('[WELCOME] ERROR:', e.message)
-  }
-})
 
   isInit = false
 }
