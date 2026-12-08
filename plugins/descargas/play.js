@@ -2,29 +2,33 @@ import yts from 'yt-search'
 import fs from 'fs'
 import path from 'path'
 
-let handler = async (m, { conn, text }) => {
+let handler = async (m, { conn, args, text, command, usedPrefix }) => {
   const chatId = m.chat || m.key?.remoteJid
 
-  if (!text?.trim()) {
-    return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny\n.play2 bad bunny - para video` }, { quoted: m })
+  // 👇 Aquí estaba el bug: en tu bot text viene vacío, hay que sacarlo de args / m.text
+  let query = (text || '').trim()
+  if (!query && args?.length) query = args.join(' ').trim()
+  if (!query) {
+    let full = m.text || m.body || m.message?.conversation || m.message?.extendedTextMessage?.text || ''
+    // Quita .play / .play2 del inicio
+    query = String(full).replace(/^\s*[./!#]?play2?\s*/i, '').trim()
   }
 
-  let isVideo = false
-  let query = text.trim()
-  // Si es play2, será video
-  if (m.body?.toLowerCase().startsWith('.play2') || m.text?.toLowerCase().startsWith('.play2')) isVideo = true
+  let isVideo = String(command || '').toLowerCase() === 'play2' || /^\s*[./!#]?play2\b/i.test(m.text || m.body || '')
+
+  if (!query) {
+    return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny\n.play2 bad bunny - para video` }, { quoted: m })
+  }
 
   await conn.sendMessage(chatId, { react: { text: "⏳", key: m.key } })
 
   try {
-    // 1. Buscar
     const res = await yts(query)
     const video = res.videos?.[0]
-    if (!video) return conn.sendMessage(chatId, { text: `❌ Sin resultados.` }, { quoted: m })
+    if (!video) return conn.sendMessage(chatId, { text: `❌ Sin resultados para: ${query}` }, { quoted: m })
 
     await conn.sendMessage(chatId, { text: `🎶 Descargando *${video.title}*...` }, { quoted: m })
 
-    // 2. API gratis sin key
     const apiUrl = isVideo
       ? `https://api.vreden.my.id/api/ytmp4?url=${encodeURIComponent(video.url)}`
       : `https://api.vreden.my.id/api/ytmp3?url=${encodeURIComponent(video.url)}`
@@ -35,7 +39,6 @@ let handler = async (m, { conn, text }) => {
 
     if (!dlUrl) throw new Error('La API gratis no devolvió enlace, intenta de nuevo')
 
-    // 3. Descargar
     const tmp = path.join('./tmp')
     if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true })
     const file = path.join(tmp, `${Date.now()}.${isVideo ? 'mp4' : 'mp3'}`)
@@ -44,7 +47,6 @@ let handler = async (m, { conn, text }) => {
     if (!dl.ok) throw new Error(`HTTP_${dl.status}`)
     fs.writeFileSync(file, Buffer.from(await dl.arrayBuffer()))
 
-    // 4. Mandar
     if (isVideo) {
       await conn.sendMessage(chatId, { video: { url: file }, mimetype: 'video/mp4', fileName: `${video.title.slice(0, 60)}.mp4` }, { quoted: m })
     } else {
@@ -55,7 +57,7 @@ let handler = async (m, { conn, text }) => {
 
   } catch (e) {
     console.log('PLAY ERROR:', e)
-    await conn.sendMessage(chatId, { text: `❌ Error: ${e.message}\nIntenta de nuevo, esa API gratis a veces se satura.` }, { quoted: m })
+    await conn.sendMessage(chatId, { text: `❌ Error: ${e.message}` }, { quoted: m })
   }
 }
 
