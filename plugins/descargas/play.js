@@ -2,22 +2,33 @@ import yts from 'yt-search'
 import fs from 'fs'
 import path from 'path'
 
-let handler = async (m, { conn, args, text, command, usedPrefix }) => {
+async function probarApi(url) {
+  try {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(30000)
+    })
+    const data = await r.json().catch(() => null)
+    if (!data) return null
+    const dl = data?.result?.download?.url || data?.result?.download || data?.result?.url || data?.download?.url || data?.result?.dl || data?.data?.download?.url || data?.data?.url
+    return typeof dl === 'string' && dl.startsWith('http') ? dl : null
+  } catch { return null }
+}
+
+let handler = async (m, { conn, args, text, command }) => {
   const chatId = m.chat || m.key?.remoteJid
 
-  // 👇 Aquí estaba el bug: en tu bot text viene vacío, hay que sacarlo de args / m.text
   let query = (text || '').trim()
   if (!query && args?.length) query = args.join(' ').trim()
   if (!query) {
     let full = m.text || m.body || m.message?.conversation || m.message?.extendedTextMessage?.text || ''
-    // Quita .play / .play2 del inicio
     query = String(full).replace(/^\s*[./!#]?play2?\s*/i, '').trim()
   }
 
   let isVideo = String(command || '').toLowerCase() === 'play2' || /^\s*[./!#]?play2\b/i.test(m.text || m.body || '')
 
   if (!query) {
-    return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny\n.play2 bad bunny - para video` }, { quoted: m })
+    return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny` }, { quoted: m })
   }
 
   await conn.sendMessage(chatId, { react: { text: "⏳", key: m.key } })
@@ -25,25 +36,35 @@ let handler = async (m, { conn, args, text, command, usedPrefix }) => {
   try {
     const res = await yts(query)
     const video = res.videos?.[0]
-    if (!video) return conn.sendMessage(chatId, { text: `❌ Sin resultados para: ${query}` }, { quoted: m })
+    if (!video) return conn.sendMessage(chatId, { text: `❌ Sin resultados` }, { quoted: m })
 
     await conn.sendMessage(chatId, { text: `🎶 Descargando *${video.title}*...` }, { quoted: m })
 
-    const apiUrl = isVideo
-      ? `https://api.vreden.my.id/api/ytmp4?url=${encodeURIComponent(video.url)}`
-      : `https://api.vreden.my.id/api/ytmp3?url=${encodeURIComponent(video.url)}`
+    const enc = encodeURIComponent(video.url)
+    // 👇 3 APIs, si la 1 falla, va a la 2 y a la 3
+    const apis = isVideo ? [
+      `https://api.vreden.my.id/api/ytmp4?url=${enc}`,
+      `https://api.davidcyriltech.my.id/download/ytmp4?url=${enc}`,
+      `https://api.siputzx.my.id/api/d/ytmp4?url=${enc}`
+    ] : [
+      `https://api.vreden.my.id/api/ytmp3?url=${enc}`,
+      `https://api.davidcyriltech.my.id/download/ytmp3?url=${enc}`,
+      `https://api.siputzx.my.id/api/d/ytmp3?url=${enc}`
+    ]
 
-    const r = await fetch(apiUrl)
-    const data = await r.json()
-    const dlUrl = data?.result?.download?.url || data?.result?.download || data?.result?.url || data?.download?.url || data?.url
+    let dlUrl = null
+    for (const api of apis) {
+      dlUrl = await probarApi(api)
+      if (dlUrl) break
+    }
 
-    if (!dlUrl) throw new Error('La API gratis no devolvió enlace, intenta de nuevo')
+    if (!dlUrl) throw new Error('Todas las APIs gratis están caídas, intenta en 1 min')
 
     const tmp = path.join('./tmp')
     if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true })
     const file = path.join(tmp, `${Date.now()}.${isVideo ? 'mp4' : 'mp3'}`)
 
-    const dl = await fetch(dlUrl)
+    const dl = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } })
     if (!dl.ok) throw new Error(`HTTP_${dl.status}`)
     fs.writeFileSync(file, Buffer.from(await dl.arrayBuffer()))
 
