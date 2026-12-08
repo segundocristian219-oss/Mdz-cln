@@ -1,7 +1,7 @@
 import yts from 'yt-search'
 
 const API_BASE = "https://api.orbitxspace.com"
-const API_KEY = process.env.API_KEY || "TU_LLAVE_AQUI"
+const API_KEY = process.env.API_KEY || "Russellxz"
 const API_RESOLVE = `${API_BASE}/youtube/resolve`
 
 // Cache para no volver a buscar lo mismo, eso también quita 2-3 seg
