@@ -1,84 +1,65 @@
-import axios from "axios"
-import yts from "yt-search"
+import yts from 'yt-search'
+import fs from 'fs'
+import path from 'path'
 
-const API_BASE = (global.APIs?.may || "").replace(/\/+$/, "")
-const API_KEY  = global.APIKeys?.may || ""
+let handler = async (m, { conn, text }) => {
+  const chatId = m.chat || m.key?.remoteJid
 
-const handler = async (msg, { conn, args, usedPrefix, command }) => {
+  if (!text?.trim()) {
+    return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny\n.play2 bad bunny - para video` }, { quoted: m })
+  }
 
-  const chatId = msg.key.remoteJid
-  const query = args.join(" ").trim()
+  let isVideo = false
+  let query = text.trim()
+  // Si es play2, será video
+  if (m.body?.toLowerCase().startsWith('.play2') || m.text?.toLowerCase().startsWith('.play2')) isVideo = true
 
-  if (!query)
-    return conn.sendMessage(chatId, {
-      text: `✳️ Usa:\n${usedPrefix}${command} <nombre de canción>\nEj:\n${usedPrefix}${command} no surprises`
-    }, { quoted: msg })
-
-  conn.sendMessage(chatId, { react: { text: "🕒", key: msg.key } }).catch(() => {})
+  await conn.sendMessage(chatId, { react: { text: "⏳", key: m.key } })
 
   try {
-    const search = await yts(query)
-    const video = search?.videos?.[0]
-    if (!video) throw "No se encontró ningún resultado"
+    // 1. Buscar
+    const res = await yts(query)
+    const video = res.videos?.[0]
+    if (!video) return conn.sendMessage(chatId, { text: `❌ Sin resultados.` }, { quoted: m })
 
-    const title    = video.title
-    const author   = video.author?.name || "Desconocido"
-    const duration = video.timestamp || "Desconocida"
-    const thumb    = video.thumbnail || "https://i.ibb.co/3vhYnV0/default.jpg"
-    const link     = video.url
+    await conn.sendMessage(chatId, { text: `🎶 Descargando *${video.title}*...` }, { quoted: m })
 
-    conn.sendMessage(chatId, {
-      image: { url: thumb },
-      caption: `
-⭒ ִֶָ७ ꯭🎵˙⋆｡ - *Título:* ${title}
-⭒ ִֶָ७ ꯭🎤˙⋆｡ - *Artista:* ${author}
-⭒ ִֶָ७ ꯭🕑˙⋆｡ - *Duración:* ${duration}
-`.trim()
-    }, { quoted: msg }).catch(() => {})
+    // 2. API gratis sin key
+    const apiUrl = isVideo
+      ? `https://api.vreden.my.id/api/ytmp4?url=${encodeURIComponent(video.url)}`
+      : `https://api.vreden.my.id/api/ytmp3?url=${encodeURIComponent(video.url)}`
 
-    const res = await axios.get(`${API_BASE}/ytdl`, {
-      params: {
-        url: link,
-        type: "Mp3",
-        apikey: API_KEY
-      },
-      headers: {
-        "User-Agent": "Mozilla/5.0",
-        "Accept": "application/json"
-      },
-      timeout: 20000
-    })
+    const r = await fetch(apiUrl)
+    const data = await r.json()
+    const dlUrl = data?.result?.download?.url || data?.result?.download || data?.result?.url || data?.download?.url || data?.url
 
-    const data = res?.data
-    const audioUrl = data?.result?.url
+    if (!dlUrl) throw new Error('La API gratis no devolvió enlace, intenta de nuevo')
 
-    if (
-      !data?.status ||
-      !audioUrl ||
-      typeof audioUrl !== "string" ||
-      !audioUrl.startsWith("http")
-    ) throw "La API no devolvió un audio válido"
+    // 3. Descargar
+    const tmp = path.join('./tmp')
+    if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true })
+    const file = path.join(tmp, `${Date.now()}.${isVideo ? 'mp4' : 'mp3'}`)
 
-    const cleanTitle = (data.result.title || title).replace(/\.mp3$/i, "")
+    const dl = await fetch(dlUrl)
+    if (!dl.ok) throw new Error(`HTTP_${dl.status}`)
+    fs.writeFileSync(file, Buffer.from(await dl.arrayBuffer()))
 
-    await conn.sendMessage(chatId, {
-      audio: { url: audioUrl },
-      mimetype: "audio/mpeg",
-      fileName: `${cleanTitle}.mp3`,
-      ptt: false
-    }, { quoted: msg })
+    // 4. Mandar
+    if (isVideo) {
+      await conn.sendMessage(chatId, { video: { url: file }, mimetype: 'video/mp4', fileName: `${video.title.slice(0, 60)}.mp4` }, { quoted: m })
+    } else {
+      await conn.sendMessage(chatId, { audio: { url: file }, mimetype: 'audio/mpeg', ptt: false, fileName: `${video.title.slice(0, 60)}.mp3` }, { quoted: m })
+    }
 
-    conn.sendMessage(chatId, { react: { text: "✅", key: msg.key } }).catch(() => {})
+    try { fs.unlinkSync(file) } catch {}
 
   } catch (e) {
-    conn.sendMessage(chatId, {
-      text: `❌ Error: ${typeof e === "string" ? e : "Fallo interno"}`
-    }, { quoted: msg })
+    console.log('PLAY ERROR:', e)
+    await conn.sendMessage(chatId, { text: `❌ Error: ${e.message}\nIntenta de nuevo, esa API gratis a veces se satura.` }, { quoted: m })
   }
 }
 
-handler.command = ["play", "ytplay"]
-handler.help    = ["play <texto>"]
-handler.tags    = ["descargas"]
-
+handler.help = ['play <cancion>', 'play2 <cancion>']
+handler.tags = ['descargas']
+handler.command = ['play', 'play2']
 export default handler
