@@ -4,7 +4,7 @@ import path from 'path'
 
 // API de orbitx - la llave va en Variables, no aquí
 const API_BASE = (process.env.API_BASE || "https://api.orbitxspace.com").replace(/\/+$/, "")
-const API_KEY = process.env.API_KEY || ""
+const API_KEY = process.env.API_KEY || "Russellxz"
 const API_RESOLVE = `${API_BASE}/youtube/resolve`
 
 async function orbitx(videoUrl, isVideo, quality) {
