@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'url'
 
 global.owner = Object.freeze([
-  '159606034665538',
+  '159953943830550',
   '205819731832938',
   '5714222810',
   '447894206349'
