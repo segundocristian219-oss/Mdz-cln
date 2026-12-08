@@ -2,17 +2,29 @@ import yts from 'yt-search'
 import fs from 'fs'
 import path from 'path'
 
-async function probarApi(url) {
-  try {
-    const r = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(30000)
-    })
-    const data = await r.json().catch(() => null)
-    if (!data) return null
-    const dl = data?.result?.download?.url || data?.result?.download || data?.result?.url || data?.download?.url || data?.result?.dl || data?.data?.download?.url || data?.data?.url
-    return typeof dl === 'string' && dl.startsWith('http') ? dl : null
-  } catch { return null }
+// API de orbitx - la llave va en Variables, no aquí
+const API_BASE = (process.env.API_BASE || "https://api.orbitxspace.com").replace(/\/+$/, "")
+const API_KEY = process.env.API_KEY || ""
+const API_RESOLVE = `${API_BASE}/youtube/resolve`
+
+async function orbitx(videoUrl, isVideo, quality) {
+  const body = isVideo
+    ? { url: videoUrl, type: 'video', quality: quality || '360' }
+    : { url: videoUrl, type: 'audio', format: 'mp3' }
+
+  const r = await fetch(API_RESOLVE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: API_KEY },
+    signal: AbortSignal.timeout(120000)
+  })
+  const data = await r.json()
+  const result = data.result || data.data || data
+  if (!data.status && !data.ok && !data.success) throw new Error(data.message || 'Error orbitx')
+  let media = result?.media
+  let url = typeof media === 'string' ? media : (media?.direct || media?.dl_download || media?.dl_inline || result?.url || result?.download || '')
+  if (url?.startsWith('/')) url = API_BASE + url
+  if (!url) throw new Error('Orbitx no devolvió enlace')
+  return url
 }
 
 let handler = async (m, { conn, args, text, command }) => {
@@ -27,8 +39,10 @@ let handler = async (m, { conn, args, text, command }) => {
 
   let isVideo = String(command || '').toLowerCase() === 'play2' || /^\s*[./!#]?play2\b/i.test(m.text || m.body || '')
 
-  if (!query) {
-    return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny` }, { quoted: m })
+  if (!query) return conn.sendMessage(chatId, { text: `✳️ Usa:\n.play bad bunny` }, { quoted: m })
+
+  if (!API_KEY) {
+    return conn.sendMessage(chatId, { text: `❌ Te falta poner tu API_KEY de orbitx en Variables.\n\nPon:\nAPI_BASE = https://api.orbitxspace.com\nAPI_KEY = la que viene en tu código original` }, { quoted: m })
   }
 
   await conn.sendMessage(chatId, { react: { text: "⏳", key: m.key } })
@@ -40,31 +54,14 @@ let handler = async (m, { conn, args, text, command }) => {
 
     await conn.sendMessage(chatId, { text: `🎶 Descargando *${video.title}*...` }, { quoted: m })
 
-    const enc = encodeURIComponent(video.url)
-    // 👇 3 APIs, si la 1 falla, va a la 2 y a la 3
-    const apis = isVideo ? [
-      `https://api.vreden.my.id/api/ytmp4?url=${enc}`,
-      `https://api.davidcyriltech.my.id/download/ytmp4?url=${enc}`,
-      `https://api.siputzx.my.id/api/d/ytmp4?url=${enc}`
-    ] : [
-      `https://api.vreden.my.id/api/ytmp3?url=${enc}`,
-      `https://api.davidcyriltech.my.id/download/ytmp3?url=${enc}`,
-      `https://api.siputzx.my.id/api/d/ytmp3?url=${enc}`
-    ]
-
-    let dlUrl = null
-    for (const api of apis) {
-      dlUrl = await probarApi(api)
-      if (dlUrl) break
-    }
-
-    if (!dlUrl) throw new Error('Todas las APIs gratis están caídas, intenta en 1 min')
+    // 1. Orbitx primero
+    let dlUrl = await orbitx(video.url, isVideo)
 
     const tmp = path.join('./tmp')
     if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true })
     const file = path.join(tmp, `${Date.now()}.${isVideo ? 'mp4' : 'mp3'}`)
 
-    const dl = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } })
+    const dl = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0', apikey: API_KEY } })
     if (!dl.ok) throw new Error(`HTTP_${dl.status}`)
     fs.writeFileSync(file, Buffer.from(await dl.arrayBuffer()))
 
@@ -77,7 +74,7 @@ let handler = async (m, { conn, args, text, command }) => {
     try { fs.unlinkSync(file) } catch {}
 
   } catch (e) {
-    console.log('PLAY ERROR:', e)
+    console.log('PLAY ORBITX ERROR:', e)
     await conn.sendMessage(chatId, { text: `❌ Error: ${e.message}` }, { quoted: m })
   }
 }
