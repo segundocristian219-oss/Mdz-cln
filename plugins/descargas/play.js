@@ -1,19 +1,34 @@
 import yts from 'yt-search'
 import fs from 'fs'
 import path from 'path'
+import { exec } from 'child_process'
 
 const API_BASE = "https://api.orbitxspace.com"
 const API_KEY = process.env.API_KEY || "Russellxz"
 const API_RESOLVE = `${API_BASE}/youtube/resolve`
 
+function formato(file) {
+  try {
+    const b = fs.readFileSync(file).slice(0, 12)
+    if (b.slice(0, 3).toString() === "ID3") return "mp3"
+    if (b[0] === 0xff && (b[1] & 0xe0) === 0xe0) return "mp3"
+    if (b.slice(4, 8).toString() === "ftyp") return "m4a"
+    if (b.slice(0, 4).toString() === "OggS") return "ogg"
+    if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "webm"
+    return ""
+  } catch { return "" }
+}
+
+function aMp3(inFile, outFile) {
+  return new Promise((res, rej) => {
+    exec(`ffmpeg -y -i "${inFile}" -vn -c:a libmp3lame -b:a 128k "${outFile}"`, (e) => e ? rej(e) : res())
+  })
+}
+
 async function orbitx(videoUrl, isVideo) {
-  // 👇 Mandamos url + link, para que no diga "Falta la URL"
   const body = isVideo
     ? { url: videoUrl, link: videoUrl, type: 'video', quality: '360' }
     : { url: videoUrl, link: videoUrl, type: 'audio', format: 'mp3' }
-
-  console.log('[ORBITX] pidiendo:', body)
-
   const r = await fetch(API_RESOLVE, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: API_KEY },
@@ -21,12 +36,10 @@ async function orbitx(videoUrl, isVideo) {
     signal: AbortSignal.timeout(120000)
   })
   const data = await r.json().catch(() => ({}))
-  console.log('[ORBITX] respuesta:', JSON.stringify(data).slice(0, 500))
-
   const result = data.result || data.data || data
   if (!data.status && !data.ok && !data.success) throw new Error(data.message || data.error || 'Error orbitx')
   let media = result?.media
-  let url = typeof media === 'string' ? media : (media?.direct || media?.dl_download || media?.dl_inline || result?.url || result?.download || result?.link || '')
+  let url = typeof media === 'string' ? media : (media?.direct || media?.dl_download || media?.dl_inline || result?.url || result?.download || '')
   if (url?.startsWith('/')) url = API_BASE + url
   if (!url) throw new Error('Orbitx no devolvió enlace')
   return url
@@ -54,20 +67,43 @@ let handler = async (m, { conn, args, text, command }) => {
 
     const tmp = path.join('./tmp')
     if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true })
-    const file = path.join(tmp, `${Date.now()}.${isVideo ? 'mp4' : 'mp3'}`)
-
+    const raw = path.join(tmp, `${Date.now()}_raw.bin`)
     const dl = await fetch(dlUrl, { headers: { 'User-Agent': 'Mozilla/5.0', apikey: API_KEY } })
     if (!dl.ok) throw new Error(`HTTP_${dl.status}`)
-    fs.writeFileSync(file, Buffer.from(await dl.arrayBuffer()))
+    fs.writeFileSync(raw, Buffer.from(await dl.arrayBuffer()))
 
-    if (isVideo) {
-      await conn.sendMessage(chatId, { video: { url: file }, mimetype: 'video/mp4', fileName: `${video.title.slice(0, 60)}.mp4` }, { quoted: m })
-    } else {
-      await conn.sendMessage(chatId, { audio: { url: file }, mimetype: 'audio/mpeg', ptt: false, fileName: `${video.title.slice(0, 60)}.mp3` }, { quoted: m })
+    if (fs.statSync(raw).size < 1000) throw new Error('Descarga vacía, intenta de nuevo')
+
+    if (!isVideo) {
+      // 👇 Aquí estaba el bug: si no es mp3, lo convertimos a mp3 de verdad
+      const fmt = formato(raw)
+      console.log('[PLAY] formato real:', fmt)
+      const outMp3 = path.join(tmp, `${Date.now()}.mp3`)
+      if (fmt === "mp3") {
+        fs.renameSync(raw, outMp3)
+      } else {
+        try {
+          await aMp3(raw, outMp3)
+          try { fs.unlinkSync(raw) } catch {}
+        } catch {
+          // Si no hay ffmpeg, lo mandamos como documento para que sí abra
+          await conn.sendMessage(chatId, { document: { url: raw }, mimetype: fmt === "m4a" ? "audio/mp4" : "audio/mpeg", fileName: `${video.title.slice(0, 60)}.${fmt || 'm4a'}` }, { quoted: m })
+          return
+        }
+      }
+      await conn.sendMessage(chatId, { audio: { url: outMp3 }, mimetype: 'audio/mpeg', ptt: false, fileName: `${video.title.slice(0, 60)}.mp3` }, { quoted: m })
+      try { fs.unlinkSync(outMp3) } catch {}
+      return
     }
-    try { fs.unlinkSync(file) } catch {}
+
+    // Video
+    const fileMp4 = path.join(tmp, `${Date.now()}.mp4`)
+    fs.renameSync(raw, fileMp4)
+    await conn.sendMessage(chatId, { video: { url: fileMp4 }, mimetype: 'video/mp4', fileName: `${video.title.slice(0, 60)}.mp4` }, { quoted: m })
+    try { fs.unlinkSync(fileMp4) } catch {}
+
   } catch (e) {
-    console.log('PLAY ORBITX ERROR:', e)
+    console.log('PLAY ERROR:', e)
     await conn.sendMessage(chatId, { text: `❌ Error: ${e.message}` }, { quoted: m })
   }
 }
