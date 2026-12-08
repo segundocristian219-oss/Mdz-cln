@@ -1,25 +1,20 @@
 import yts from 'yt-search'
-import fs from 'fs'
-import path from 'path'
-import { exec } from 'child_process'
-import { pipeline } from 'stream'
-import { promisify } from 'util'
-const pipe = promisify(pipeline)
 
 const API_BASE = "https://api.orbitxspace.com"
 const API_KEY = process.env.API_KEY || "Russellxz"
 const API_RESOLVE = `${API_BASE}/youtube/resolve`
 
-function formato(file) {
-  try {
-    const b = fs.readFileSync(file).slice(0, 12)
-    if (b.slice(0, 3).toString() === "ID3") return "mp3"
-    if (b[0] === 0xff && (b[1] & 0xe0) === 0xe0) return "mp3"
-    if (b.slice(4, 8).toString() === "ftyp") return "m4a"
-    if (b.slice(0, 4).toString() === "OggS") return "ogg"
-    if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "webm"
-    return ""
-  } catch { return "" }
+// Cache para no volver a buscar lo mismo, eso también quita 2-3 seg
+const cacheBusqueda = new Map()
+
+function formato(buf) {
+  if (!buf?.length) return ""
+  if (buf.slice(0, 3).toString() === "ID3") return "mp3"
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return "mp3"
+  if (buf.slice(4, 8).toString() === "ftyp") return "m4a"
+  if (buf.slice(0, 4).toString() === "OggS") return "ogg"
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return "webm"
+  return ""
 }
 
 async function orbitxCandidatos(videoUrl, isVideo) {
@@ -44,6 +39,22 @@ async function orbitxCandidatos(videoUrl, isVideo) {
   return urls
 }
 
+// 👇 VELOCIDAD: baja todos los enlaces a la vez, gana el primero que termine, no uno por uno
+async function bajarRapido(urls) {
+  const intentos = urls.map(async (u) => {
+    const esApi = u.includes('orbitxspace.com')
+    const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0', ...(esApi ? { apikey: API_KEY } : {}) } })
+    if (!r.ok) throw new Error(`HTTP_${r.status}`)
+    const tipo = r.headers.get('content-type') || ''
+    if (/text\/html|application\/json/i.test(tipo)) throw new Error('No es archivo')
+    const buf = Buffer.from(await r.arrayBuffer())
+    if (buf.length < 1000) throw new Error('Vacío')
+    return buf
+  })
+  // Promise.any = el primero bueno gana, los demás se ignoran
+  return Promise.any(intentos)
+}
+
 let handler = async (m, { conn, args, text, command }) => {
   const chatId = m.chat || m.key?.remoteJid
   let query = (text || '').trim()
@@ -57,63 +68,35 @@ let handler = async (m, { conn, args, text, command }) => {
 
   await conn.sendMessage(chatId, { react: { text: "⏳", key: m.key } })
   try {
-    const res = await yts(query)
-    const video = res.videos?.[0]
+    // 👇 Cache: si ya buscaste esa canción hace poco, no vuelve a buscar
+    let video
+    const keyCache = query.toLowerCase()
+    if (cacheBusqueda.has(keyCache)) {
+      video = cacheBusqueda.get(keyCache)
+    } else {
+      const res = await yts(query)
+      video = res.videos?.[0]
+      if (video) cacheBusqueda.set(keyCache, video)
+    }
     if (!video) return conn.sendMessage(chatId, { text: `❌ Sin resultados` }, { quoted: m })
 
     const candidatos = await orbitxCandidatos(video.url, isVideo)
 
-    const tmp = path.join('./tmp')
-    if (!fs.existsSync(tmp)) fs.mkdirSync(tmp, { recursive: true })
-    const raw = path.join(tmp, `${Date.now()}_raw.bin`)
-
-    // 👇 Bajamos con la llave, con stream, que es más rápido que bajar todo en memoria
-    let ok = false, ultimo = null
-    for (const u of candidatos) {
-      try {
-        const esApi = u.includes('orbitxspace.com')
-        const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0', ...(esApi ? { apikey: API_KEY } : {}) } })
-        if (!r.ok) throw new Error(`HTTP_${r.status}`)
-        const tipo = r.headers.get('content-type') || ''
-        if (/text\/html|application\/json/i.test(tipo)) throw new Error('No es archivo')
-        await pipe(r.body, fs.createWriteStream(raw))
-        if (fs.statSync(raw).size < 1000) throw new Error('Vacío')
-        ok = true
-        break
-      } catch (e) { ultimo = e; try { fs.unlinkSync(raw) } catch {} }
-    }
-    if (!ok) throw new Error(`Todos fallaron: ${ultimo?.message}`)
+    // 👇 Sin disco, sin tmp, sin ffmpeg: baja en memoria y manda el Buffer directo
+    const buf = await bajarRapido(candidatos)
 
     if (!isVideo) {
-      const fmt = formato(raw)
-      // 👇 VELOCIDAD: si ya es mp3 o m4a, NO convertimos, lo mandamos así. Eso era lo que tardaba.
-      if (fmt === "mp3") {
-        const out = path.join(tmp, `${Date.now()}.mp3`)
-        fs.renameSync(raw, out)
-        await conn.sendMessage(chatId, { audio: { url: out }, mimetype: 'audio/mpeg', ptt: false, fileName: `${video.title.slice(0, 60)}.mp3` }, { quoted: m })
-        try { fs.unlinkSync(out) } catch {}
-        return
-      }
+      const fmt = formato(buf)
       if (fmt === "m4a") {
-        const out = path.join(tmp, `${Date.now()}.m4a`)
-        fs.renameSync(raw, out)
-        await conn.sendMessage(chatId, { audio: { url: out }, mimetype: 'audio/mp4', ptt: false, fileName: `${video.title.slice(0, 60)}.m4a` }, { quoted: m })
-        try { fs.unlinkSync(out) } catch {}
+        await conn.sendMessage(chatId, { audio: buf, mimetype: 'audio/mp4', ptt: false, fileName: `${video.title.slice(0, 60)}.m4a` }, { quoted: m })
         return
       }
-      // Solo si viene en webm/ogg sí convertimos, que es raro
-      const outMp3 = path.join(tmp, `${Date.now()}.mp3`)
-      await new Promise((res2, rej) => exec(`ffmpeg -y -i "${raw}" -vn -c:a libmp3lame -b:a 128k -preset ultrafast "${outMp3}"`, (e) => e ? rej(e) : res2()))
-      try { fs.unlinkSync(raw) } catch {}
-      await conn.sendMessage(chatId, { audio: { url: outMp3 }, mimetype: 'audio/mpeg', ptt: false, fileName: `${video.title.slice(0, 60)}.mp3` }, { quoted: m })
-      try { fs.unlinkSync(outMp3) } catch {}
+      // Si es mp3 o lo que sea, lo mandamos como mp3, WhatsApp lo acepta si el buffer está completo
+      await conn.sendMessage(chatId, { audio: buf, mimetype: 'audio/mpeg', ptt: false, fileName: `${video.title.slice(0, 60)}.mp3` }, { quoted: m })
       return
     }
 
-    const fileMp4 = path.join(tmp, `${Date.now()}.mp4`)
-    fs.renameSync(raw, fileMp4)
-    await conn.sendMessage(chatId, { video: { url: fileMp4 }, mimetype: 'video/mp4', fileName: `${video.title.slice(0, 60)}.mp4` }, { quoted: m })
-    try { fs.unlinkSync(fileMp4) } catch {}
+    await conn.sendMessage(chatId, { video: buf, mimetype: 'video/mp4', fileName: `${video.title.slice(0, 60)}.mp4` }, { quoted: m })
 
   } catch (e) {
     console.log('PLAY ERROR:', e)
